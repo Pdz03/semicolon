@@ -2110,20 +2110,20 @@ function generateV5Math() {
   return {
     ida_variables: ida,
     ida_questions: [
-      { target: "E", expression: `A + ${idaMultiplier} Ã— B`, answer: ida.E },
+      { target: "E", expression: `A + ${idaMultiplier} x B`, answer: ida.E },
       { target: "F", expression: "E - C", answer: ida.F },
-      { target: "G", expression: "F Ã— D", answer: ida.G },
-      { target: "H", expression: "G Ã· A", answer: ida.H },
+      { target: "G", expression: "F x D", answer: ida.G },
+      { target: "H", expression: "G / A", answer: ida.H },
     ],
     fendi_variables: fendi,
     fendi_questions: [
       { target: "M", expression: "I + J", answer: fendi.M },
-      { target: "N", expression: "M Ã— K", answer: fendi.N },
+      { target: "N", expression: "M x K", answer: fendi.N },
       { target: "O", expression: "N - L", answer: fendi.O },
       { target: "P", expression: "O + J", answer: fendi.P },
     ],
     shared_question: {
-      expression: "A^K Ã— (B + J)",
+      expression: "A^K x (B + J)",
       answer: Math.pow(ida.A, fendi.K) * (ida.B + fendi.J),
     },
   };
