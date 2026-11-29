@@ -284,6 +284,21 @@ const V5GameSchema = new mongoose.Schema({
 const V5Barcode = mongoose.model("V5Barcode", V5BarcodeSchema);
 const V5Game = mongoose.model("V5Game", V5GameSchema);
 
+const V6ConfigSchema = new mongoose.Schema({
+  event_id: { type: String, unique: true, default: "current_v6" },
+  barcode_code: { type: String, default: "" },
+  eyebrow: { type: String, default: "SOMETHING SPECIAL" },
+  title: { type: String, default: "A little sweetness, just for you." },
+  intro_text: { type: String, default: "Scan the SilverQueen barcode to unwrap your digital gift." },
+  gift_title: { type: String, default: "You make life sweeter." },
+  gift_message: { type: String, default: "Terima kasih sudah menjadi bagian paling manis dari setiap cerita." },
+  closing_text: { type: String, default: "Made with love, especially for you." },
+  photos: { type: [{ url: String, caption: String }], default: [] },
+  music_url: { type: String, default: "" },
+  updated_at: { type: Date, default: Date.now },
+});
+const V6Config = mongoose.model("V6Config", V6ConfigSchema);
+
 let v3State = {
     current_number: null,
     jasuke: { current_flag: 1, is_solved: false, data: {}, coordinates: [] },
@@ -1743,6 +1758,7 @@ function requireV4Admin(req, res, next) {
 
 // --- API V5: HISTORY MVP ---
 const v5Sessions = new Map();
+const v6Sessions = new Map();
 const v5Upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
@@ -2420,6 +2436,109 @@ app.post("/api/v5/admin/game/reset", requireV5Admin, async (req, res) => {
 
 
 
+const V6_EVENT_ID = "current_v6";
+const v6Upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => cb(null, /^image\/(jpeg|png|webp)$/.test(file.mimetype) || /^audio\/(mpeg|mp3)$/.test(file.mimetype)),
+});
+
+async function ensureV6Config() {
+  return V6Config.findOneAndUpdate(
+    { event_id: V6_EVENT_ID },
+    { $setOnInsert: { event_id: V6_EVENT_ID } },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+}
+
+function v6PublicConfig(config) {
+  return {
+    eyebrow: config.eyebrow,
+    title: config.title,
+    intro_text: config.intro_text,
+    gift_title: config.gift_title,
+    gift_message: config.gift_message,
+    closing_text: config.closing_text,
+    photos: config.photos || [],
+    music_url: config.music_url || "",
+  };
+}
+
+function requireV6Admin(req, res, next) {
+  const token = req.headers["x-v6-admin-session"];
+  const session = token && v6Sessions.get(token);
+  if (!session || session.expiresAt < Date.now()) {
+    if (token) v6Sessions.delete(token);
+    return res.status(401).json({ success: false, message: "Sesi admin tidak valid." });
+  }
+  next();
+}
+
+app.get("/api/v6/config", async (req, res) => {
+  const config = await ensureV6Config();
+  res.json({ success: true, config: { eyebrow: config.eyebrow, title: config.title, intro_text: config.intro_text } });
+});
+
+app.post("/api/v6/scan", async (req, res) => {
+  const code = String(req.body?.code || "").trim();
+  const config = await ensureV6Config();
+  if (!config.barcode_code) return res.status(503).json({ success: false, message: "Barcode belum diatur admin." });
+  if (!code || code !== config.barcode_code) return res.status(422).json({ success: false, message: "Barcode belum cocok. Coba arahkan kamera lebih dekat." });
+  res.json({ success: true, config: v6PublicConfig(config) });
+});
+
+app.post("/api/v6/admin/login", (req, res) => {
+  const expected = process.env.V6_ADMIN_PASSWORD || process.env.V5_ADMIN_PASSWORD || process.env.V4_ADMIN_PASSWORD || "sajak-admin";
+  if (String(req.body?.password || "") !== expected) return res.status(401).json({ success: false, message: "Password admin salah." });
+  const token = crypto.randomBytes(32).toString("hex");
+  v6Sessions.set(token, { expiresAt: Date.now() + 1000 * 60 * 60 * 12 });
+  res.json({ success: true, token });
+});
+
+app.get("/api/v6/admin/config", requireV6Admin, async (req, res) => {
+  const config = await ensureV6Config();
+  res.json({ success: true, config });
+});
+
+app.put("/api/v6/admin/config", requireV6Admin, async (req, res) => {
+  const fields = ["barcode_code", "eyebrow", "title", "intro_text", "gift_title", "gift_message", "closing_text"];
+  const updates = { updated_at: new Date() };
+  for (const field of fields) if (req.body[field] !== undefined) updates[field] = String(req.body[field]).trim();
+  const config = await V6Config.findOneAndUpdate({ event_id: V6_EVENT_ID }, { $set: updates }, { upsert: true, new: true, setDefaultsOnInsert: true });
+  res.json({ success: true, config });
+});
+
+app.post("/api/v6/admin/photos", requireV6Admin, v6Upload.single("file"), async (req, res) => {
+  if (!req.file || !/^image\/(jpeg|png|webp)$/.test(req.file.mimetype)) return res.status(400).json({ success: false, message: "Pilih foto JPG, PNG, atau WebP." });
+  try {
+    const url = await uploadV5Media(req.file);
+    const config = await V6Config.findOneAndUpdate(
+      { event_id: V6_EVENT_ID },
+      { $push: { photos: { url, caption: String(req.body?.caption || "").trim() } }, $set: { updated_at: new Date() } },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+    res.json({ success: true, photos: config.photos });
+  } catch (error) {
+    res.status(502).json({ success: false, message: error.message });
+  }
+});
+
+app.delete("/api/v6/admin/photos/:id", requireV6Admin, async (req, res) => {
+  await V6Config.updateOne({ event_id: V6_EVENT_ID }, { $pull: { photos: { _id: req.params.id } }, $set: { updated_at: new Date() } });
+  res.json({ success: true });
+});
+
+app.post("/api/v6/admin/music", requireV6Admin, v6Upload.single("file"), async (req, res) => {
+  if (!req.file || !/^audio\/(mpeg|mp3)$/.test(req.file.mimetype)) return res.status(400).json({ success: false, message: "Pilih file MP3." });
+  try {
+    const url = await uploadV5Media(req.file);
+    await V6Config.findOneAndUpdate({ event_id: V6_EVENT_ID }, { $set: { music_url: url, updated_at: new Date() } }, { upsert: true, setDefaultsOnInsert: true });
+    res.json({ success: true, url });
+  } catch (error) {
+    res.status(502).json({ success: false, message: error.message });
+  }
+});
+
 // Redirect root to /v5
 app.get("/", (req, res) => {
   res.redirect("/v5");
@@ -2431,6 +2550,7 @@ app.use("/v1/music", express.static(path.join(__dirname, "public/music")));
 app.use("/v-spesial", express.static(path.join(__dirname, "public/v-spesial")));
 app.use("/v4", express.static(path.join(__dirname, "public/v4"), { index: false, redirect: false }));
 app.use("/v5", express.static(path.join(__dirname, "public/v5"), { index: false, redirect: false }));
+app.use("/v6", express.static(path.join(__dirname, "public/v6"), { index: false, redirect: false }));
 
 app.get("/v-spesial", (req, res) => {
   res.sendFile(path.join(__dirname, "public/v-spesial/index.html"));
@@ -2460,6 +2580,8 @@ app.get("/v5/game", (req, res) => { res.sendFile(path.join(__dirname, "public/v5
 app.get("/v5/mystery", (req, res) => { res.sendFile(path.join(__dirname, "public/v5/mystery.html")); });
 app.get("/monitor", (req, res) => { res.sendFile(path.join(__dirname, "public/v5/monitor.html")); });
 app.get("/v5/admin", (req, res) => { res.sendFile(path.join(__dirname, "public/v5/admin.html")); });
+app.get("/v6", (req, res) => { res.sendFile(path.join(__dirname, "public/v6/index.html")); });
+app.get("/v6/admin", (req, res) => { res.sendFile(path.join(__dirname, "public/v6/admin.html")); });
 
 app.get("/v4/host", (req, res) => {
   res.sendFile(path.join(__dirname, "public/v4/host.html"));
