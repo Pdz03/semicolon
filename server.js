@@ -2523,6 +2523,19 @@ app.post("/api/v6/admin/photos", requireV6Admin, v6Upload.single("file"), async 
   }
 });
 
+app.put("/api/v6/admin/photos/reorder", requireV6Admin, async (req, res) => {
+  const config = await ensureV6Config();
+  const photoIds = Array.isArray(req.body?.photo_ids) ? req.body.photo_ids.map(String) : [];
+  const photosById = new Map(config.photos.map((photo) => [String(photo._id), photo]));
+  if (photoIds.length !== config.photos.length || new Set(photoIds).size !== photoIds.length || photoIds.some((id) => !photosById.has(id))) {
+    return res.status(422).json({ success: false, message: "Urutan foto tidak valid. Muat ulang halaman admin." });
+  }
+  config.photos = photoIds.map((id) => photosById.get(id));
+  config.updated_at = new Date();
+  await config.save();
+  res.json({ success: true, photos: config.photos });
+});
+
 app.delete("/api/v6/admin/photos/:id", requireV6Admin, async (req, res) => {
   await V6Config.updateOne({ event_id: V6_EVENT_ID }, { $pull: { photos: { _id: req.params.id } }, $set: { updated_at: new Date() } });
   res.json({ success: true });
